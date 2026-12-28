@@ -1,0 +1,16 @@
+@import "tailwindcss";
+
+:root {
+  --ez-deep: #0B5374;
+  --ez-aqua: #5CB2C7;
+  --ez-sky: #99DBE5;
+  --ez-mist: #E3EBF0;
+  --ez-gold: #EAB308;
+}
+
+body {
+  background-color: var(--ez-mist);
+  color: var(--ez-deep);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}

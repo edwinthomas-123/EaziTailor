@@ -1,0 +1,54 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model TailorClient {
+  id           String        @id @default(cuid())
+  name         String
+  phone        String        @unique
+  garmentPref  String        @default("Kurta / Blouse")
+  chest        Float         @default(36)
+  waist        Float         @default(30)
+  hip          Float         @default(38)
+  shoulder     Float         @default(14.5)
+  sleeve       Float         @default(22)
+  length       Float         @default(40)
+  notes        String?
+  createdAt    DateTime      @default(now())
+  orders       TailorOrder[]
+
+  @@index([phone])
+}
+
+model TailorOrder {
+  id          String       @id @default(cuid())
+  orderCode   String       @unique
+  clientId    String
+  client      TailorClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  garmentType String
+  fabricNote  String
+  karigarName String       @default("Master Salim")
+  stage       String       @default("MEASURED") // MEASURED | CUTTING | STITCHING | TRIAL | READY | DELIVERED
+  dueDate     String
+  totalAmount Float
+  advancePaid Float        @default(0)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([stage])
+  @@index([clientId])
+}
+
+model FabricStock {
+  id        String   @id @default(cuid())
+  name      String
+  color     String
+  meters    Float
+  pricePerM Float
+  updatedAt DateTime @updatedAt
+}
