@@ -1,8 +1,7 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import QRCode from "qrcode";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -10,10 +9,12 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Loader2,
   LogOut,
   MessageCircle,
   Plus,
   QrCode,
+  RefreshCw,
   Send,
   ShieldCheck,
   Trash2,
@@ -27,17 +28,17 @@ export interface WaTemplate {
   message: string;
 }
 
-interface WaSession {
+interface LiveWaState {
+  sessionId: string;
+  status: "DISCONNECTED" | "INITIALIZING" | "QR_READY" | "CONNECTED";
   connected: boolean;
-  method: "QR" | "API_KEY";
-  connectedAt?: string;
-  phoneLabel?: string;
-  sessionToken?: string;
-  apiPhoneId?: string;
-  apiWabaId?: string;
-  apiAccessToken?: string;
-  webhookToken?: string;
+  qrDataUrl: string | null;
+  phone: string | null;
+  connectedAt: string | null;
+  lastError: string | null;
 }
+
+const GATEWAY_URL = process.env.NEXT_PUBLIC_OPENWA_URL || "http://localhost:2785";
 
 export function WhatsAppDashboard({
   appKey,
@@ -50,35 +51,59 @@ export function WhatsAppDashboard({
   defaultShopName: string;
   defaultTemplates: WaTemplate[];
 }) {
-  const storageKey = `eazi_wa_${appKey}`;
   const tplStorageKey = `eazi_wa_tpl_${appKey}`;
   const settingsKey = `eazi_shop_settings_${appKey}`;
+  const apiStorageKey = `eazi_wa_api_${appKey}`;
 
   const [shopName, setShopName] = useState(defaultShopName);
   const [mode, setMode] = useState<"QR" | "API_KEY">("QR");
-  const [session, setSession] = useState<WaSession>({ connected: false, method: "QR" });
-  const [qrUrl, setQrUrl] = useState("");
-  const [sessionId] = useState(() => `EAZI-${appKey.toUpperCase()}-PERSIST`);
+  const [gatewayOnline, setGatewayOnline] = useState<boolean | null>(null);
+  const [live, setLive] = useState<LiveWaState>({
+    sessionId: appKey,
+    status: "DISCONNECTED",
+    connected: false,
+    qrDataUrl: null,
+    phone: null,
+    connectedAt: null,
+    lastError: null,
+  });
 
   // Official API Key fields
   const [apiPhoneId, setApiPhoneId] = useState("");
   const [apiWabaId, setApiWabaId] = useState("");
   const [apiAccessToken, setApiAccessToken] = useState("");
   const [webhookToken, setWebhookToken] = useState("eazi_verify_2026");
+  const [apiConnected, setApiConnected] = useState(false);
   const [showToken, setShowToken] = useState(false);
 
-  // Business-customized templates
+  // Templates & test send
   const [templates, setTemplates] = useState<WaTemplate[]>(defaultTemplates);
+  const [testPhone, setTestPhone] = useState("");
   const [newTitle, setNewTitle] = useState("");
   const [newTrigger, setNewTrigger] = useState("Custom Reminder");
   const [newMsg, setNewMsg] = useState("");
-  const [logs, setLogs] = useState<{ id: string; text: string; time: string; channel: string }[]>([]);
+  const [logs, setLogs] = useState<{ id: string; text: string; time: string; channel: string; to?: string }[]>([]);
   const [toast, setToast] = useState<string | null>(null);
 
   const notify = (m: string) => {
     setToast(m);
-    setTimeout(() => setToast(null), 3200);
+    setTimeout(() => setToast(null), 3500);
   };
+
+  const pollStatus = useCallback(async () => {
+    try {
+      const res = await fetch(`${GATEWAY_URL}/api/sessions/${appKey}`, { cache: "no-store" });
+      if (!res.ok) throw new Error("Gateway error");
+      const data: LiveWaState = await res.json();
+      setGatewayOnline(true);
+      setLive(data);
+      // Mirror persistent flag for GlobalShopDock badge
+      localStorage.setItem(`eazi_wa_${appKey}`, JSON.stringify({ connected: data.connected || apiConnected, method: data.connected ? "QR" : "API_KEY" }));
+      window.dispatchEvent(new Event("eazi-shop-settings-updated"));
+    } catch {
+      setGatewayOnline(false);
+    }
+  }, [appKey, apiConnected]);
 
   useEffect(() => {
     try {
@@ -87,49 +112,45 @@ export function WhatsAppDashboard({
         const parsed = JSON.parse(savedSettings);
         if (parsed.shopName) setShopName(parsed.shopName);
       }
-      const saved = localStorage.getItem(storageKey);
-      if (saved) {
-        const parsed: WaSession = JSON.parse(saved);
-        setSession(parsed);
-        setMode(parsed.method || "QR");
-        if (parsed.apiPhoneId) setApiPhoneId(parsed.apiPhoneId);
-        if (parsed.apiWabaId) setApiWabaId(parsed.apiWabaId);
-        if (parsed.apiAccessToken) setApiAccessToken(parsed.apiAccessToken);
-        if (parsed.webhookToken) setWebhookToken(parsed.webhookToken);
-      }
       const savedTpls = localStorage.getItem(tplStorageKey);
       if (savedTpls) setTemplates(JSON.parse(savedTpls));
+      const savedApi = localStorage.getItem(apiStorageKey);
+      if (savedApi) {
+        const p = JSON.parse(savedApi);
+        setApiPhoneId(p.apiPhoneId || "");
+        setApiWabaId(p.apiWabaId || "");
+        setApiAccessToken(p.apiAccessToken || "");
+        setWebhookToken(p.webhookToken || "eazi_verify_2026");
+        setApiConnected(Boolean(p.connected));
+      }
     } catch {}
-  }, [storageKey, tplStorageKey, settingsKey]);
+    pollStatus();
+    const timer = setInterval(pollStatus, 2500);
+    return () => clearInterval(timer);
+  }, [pollStatus, settingsKey, tplStorageKey, apiStorageKey]);
 
-  useEffect(() => {
-    QRCode.toDataURL(`https://wa.me/?text=PAIR_${sessionId}`, {
-      width: 240,
-      margin: 2,
-      color: { dark: "#0B5374", light: "#FFFFFF" },
-    }).then(setQrUrl);
-  }, [sessionId]);
-
-  const persistSession = (next: WaSession) => {
-    setSession(next);
-    localStorage.setItem(storageKey, JSON.stringify(next));
-    window.dispatchEvent(new Event("eazi-shop-settings-updated"));
+  const startQrPairing = async () => {
+    try {
+      const res = await fetch(`${GATEWAY_URL}/api/sessions/${appKey}/start`, { method: "POST" });
+      const data: LiveWaState = await res.json();
+      setLive(data);
+      setGatewayOnline(true);
+      notify("Generating real WhatsApp QR code... wait 2–5 seconds.");
+    } catch {
+      setGatewayOnline(false);
+      notify("OpenWA Gateway (port 2785) is offline.");
+    }
   };
 
-  const persistTemplates = (next: WaTemplate[]) => {
-    setTemplates(next);
-    localStorage.setItem(tplStorageKey, JSON.stringify(next));
-  };
-
-  const connectViaQr = () => {
-    persistSession({
-      connected: true,
-      method: "QR",
-      connectedAt: new Date().toLocaleString(),
-      phoneLabel: "+91 98470 ••••• (Persistent Web Session)",
-      sessionToken: sessionId,
-    });
-    notify("WhatsApp QR connected! Session stays logged in until you disconnect.");
+  const disconnectQr = async () => {
+    try {
+      const res = await fetch(`${GATEWAY_URL}/api/sessions/${appKey}/logout`, { method: "POST" });
+      const data: LiveWaState = await res.json();
+      setLive(data);
+      notify("WhatsApp logged out & persistent session cleared.");
+    } catch {
+      notify("Could not reach gateway to disconnect.");
+    }
   };
 
   const connectViaApi = (e: React.FormEvent) => {
@@ -137,25 +158,20 @@ export function WhatsAppDashboard({
     if (!apiPhoneId.trim() || !apiAccessToken.trim()) {
       return notify("Enter both Phone Number ID and Permanent Access Token");
     }
-    persistSession({
-      connected: true,
-      method: "API_KEY",
-      connectedAt: new Date().toLocaleString(),
-      phoneLabel: `Cloud API • ID ${apiPhoneId.slice(-4)}`,
-      apiPhoneId,
-      apiWabaId,
-      apiAccessToken,
-      webhookToken,
-    });
-    notify("Official WhatsApp Cloud API connected securely!");
+    const payload = { connected: true, apiPhoneId, apiWabaId, apiAccessToken, webhookToken };
+    localStorage.setItem(apiStorageKey, JSON.stringify(payload));
+    localStorage.setItem(`eazi_wa_${appKey}`, JSON.stringify({ connected: true, method: "API_KEY" }));
+    window.dispatchEvent(new Event("eazi-shop-settings-updated"));
+    setApiConnected(true);
+    notify("Official WhatsApp Cloud API Key saved!");
   };
 
-  const disconnect = () => {
-    persistSession({ connected: false, method: mode });
-    notify("WhatsApp disconnected. Scan QR or enter API key to reconnect.");
+  const persistTemplates = (next: WaTemplate[]) => {
+    setTemplates(next);
+    localStorage.setItem(tplStorageKey, JSON.stringify(next));
   };
 
-  const testSend = (tpl: WaTemplate) => {
+  const testSend = async (tpl: WaTemplate) => {
     const rendered = tpl.message
       .replaceAll("{shopName}", shopName)
       .replaceAll("{customerName}", "Aarav")
@@ -175,16 +191,24 @@ export function WhatsAppDashboard({
       .replaceAll("{pickupSlot}", "6-8 PM")
       .replaceAll("{issueCount}", "3");
 
-    setLogs((p) => [
-      {
-        id: String(Date.now()),
-        text: rendered,
-        time: new Date().toLocaleTimeString(),
-        channel: session.connected ? session.method : "PREVIEW",
-      },
-      ...p,
-    ]);
-    notify(`Queued test "${tpl.title}" via ${session.connected ? session.method : "Preview Mode"}`);
+    if (live.connected && testPhone.replace(/\D/g, "").length >= 10) {
+      try {
+        const res = await fetch(`${GATEWAY_URL}/api/sessions/${appKey}/send`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ to: testPhone, text: rendered }),
+        });
+        const data = await res.json();
+        if (!res.ok) return notify(data.error || "Send failed");
+        setLogs((p) => [{ id: String(Date.now()), text: rendered, to: testPhone, time: new Date().toLocaleTimeString(), channel: "OPENWA LIVE" }, ...p]);
+        return notify(`Real WhatsApp message sent to ${testPhone}!`);
+      } catch {
+        return notify("Failed to send through OpenWA Gateway");
+      }
+    }
+
+    setLogs((p) => [{ id: String(Date.now()), text: rendered, to: testPhone || "Preview", time: new Date().toLocaleTimeString(), channel: "PREVIEW LOG" }, ...p]);
+    notify(live.connected ? "Enter a 10-digit recipient number above to send a REAL WhatsApp message." : "Logged preview (scan QR first to send live WhatsApp messages).");
   };
 
   const addTemplate = (e: React.FormEvent) => {
@@ -196,8 +220,10 @@ export function WhatsAppDashboard({
     ]);
     setNewTitle("");
     setNewMsg("");
-    notify("Custom automation template added!");
+    notify("Custom automation rule saved!");
   };
+
+  const isAnyConnected = live.connected || apiConnected;
 
   return (
     <div className="min-h-screen bg-[#E3EBF0] pb-16 text-[#0B5374]">
@@ -208,18 +234,14 @@ export function WhatsAppDashboard({
               <ArrowLeft className="h-4 w-4" />
             </Link>
             <div>
-              <h1 className="text-base font-extrabold">{appName} — WhatsApp Automation Dashboard</h1>
-              <p className="text-[11px] text-[#99DBE5]">{shopName} • Auto-Replies, Reminders &amp; Persistent QR Session</p>
+              <h1 className="text-base font-extrabold">{appName} — WhatsApp (OpenWA Gateway)</h1>
+              <p className="text-[11px] text-[#99DBE5]">{shopName} • Real Baileys Multi-Device QR &amp; Persistent Login</p>
             </div>
           </div>
 
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-extrabold ${
-              session.connected ? "bg-[#EAB308] text-[#0B5374]" : "bg-white/15 text-[#99DBE5]"
-            }`}
-          >
-            <span className={`h-2 w-2 rounded-full ${session.connected ? "bg-[#0B5374]" : "bg-red-400"}`} />
-            {session.connected ? `Connected (${session.method})` : "Disconnected"}
+          <span className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-extrabold ${isAnyConnected ? "bg-[#EAB308] text-[#0B5374]" : "bg-white/15 text-[#99DBE5]"}`}>
+            <span className={`h-2 w-2 rounded-full ${isAnyConnected ? "bg-emerald-600" : "bg-red-400"}`} />
+            {live.connected ? `Connected (+${live.phone})` : apiConnected ? "API Key Active" : "Disconnected"}
           </span>
         </div>
       </header>
@@ -231,157 +253,120 @@ export function WhatsAppDashboard({
       )}
 
       <main className="mx-auto grid max-w-6xl gap-6 px-4 pt-6 lg:grid-cols-12">
-        {/* LEFT: Connection Panel (QR Primary + Risk Warning + API Key Recommended) */}
         <div className="space-y-4 lg:col-span-5">
           <div className="rounded-3xl bg-white p-6 shadow-sm">
             <div className="flex items-center justify-between">
               <h2 className="flex items-center gap-2 text-lg font-black">
                 <MessageCircle className="h-5 w-5 text-[#5CB2C7]" /> Connect WhatsApp
               </h2>
+              <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${gatewayOnline ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"}`}>
+                {gatewayOnline === null ? "Checking..." : gatewayOnline ? "Gateway Live :2785" : "Gateway Offline"}
+              </span>
             </div>
 
-            {/* Mode Switcher — QR is PRIMARY */}
             <div className="mt-4 grid grid-cols-2 gap-2 rounded-2xl bg-[#E3EBF0] p-1.5">
-              <button
-                onClick={() => setMode("QR")}
-                className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-extrabold transition ${
-                  mode === "QR" ? "bg-[#0B5374] text-white shadow" : "text-[#0B5374]"
-                }`}
-              >
+              <button onClick={() => setMode("QR")} className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-extrabold ${mode === "QR" ? "bg-[#0B5374] text-white shadow" : "text-[#0B5374]"}`}>
                 <QrCode className="h-4 w-4" /> QR Scan (Primary)
               </button>
-              <button
-                onClick={() => setMode("API_KEY")}
-                className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-extrabold transition ${
-                  mode === "API_KEY" ? "bg-[#0B5374] text-white shadow" : "text-[#0B5374]"
-                }`}
-              >
+              <button onClick={() => setMode("API_KEY")} className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-extrabold ${mode === "API_KEY" ? "bg-[#0B5374] text-white shadow" : "text-[#0B5374]"}`}>
                 <KeyRound className="h-4 w-4" /> API Key (Best)
               </button>
             </div>
 
-            {/* Persistent Connected Banner */}
-            {session.connected && (
-              <div className="mt-4 rounded-2xl border-2 border-[#5CB2C7] bg-[#99DBE5]/25 p-4">
-                <div className="flex items-center gap-2 font-extrabold text-[#0B5374]">
-                  <CheckCircle2 className="h-5 w-5 text-[#0B5374]" />
-                  <span>WhatsApp Staying Logged In</span>
-                </div>
-                <p className="mt-1 text-xs font-semibold text-[#0B5374]/80">{session.phoneLabel}</p>
-                <p className="mt-0.5 text-[11px] text-[#0B5374]/60">Connected: {session.connectedAt} • Persists until you disconnect.</p>
-                <button
-                  onClick={disconnect}
-                  className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3.5 py-2 text-xs font-bold text-white"
-                >
-                  <LogOut className="h-3.5 w-3.5" /> Disconnect WhatsApp
-                </button>
-              </div>
-            )}
-
-            {/* QR MODE */}
             {mode === "QR" && (
               <div className="mt-4 space-y-4">
-                {/* Explicit Risk Warning + Official API Recommendation */}
                 <div className="rounded-2xl border-2 border-[#EAB308] bg-[#EAB308]/15 p-4 text-xs text-[#0B5374]">
                   <div className="flex items-center gap-2 font-black">
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-[#0B5374]" />
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
                     <span>Ban Risk Warning</span>
                   </div>
-                  <p className="mt-1 leading-relaxed font-medium">
-                    Using <strong>QR Scan (WhatsApp Web session)</strong> carries a chance that WhatsApp may restrict or <strong>ban your number</strong> for automated replies/reminders.{" "}
+                  <p className="mt-1 font-medium leading-relaxed">
+                    Connecting via <strong>QR Scan (OpenWA / Baileys Web session)</strong> carries a chance that WhatsApp may restrict or <strong>ban your number</strong> for automated replies.{" "}
                     <strong>We strongly recommend the Official WhatsApp Business API Key</strong> for production businesses.
                   </p>
-                  <button
-                    onClick={() => setMode("API_KEY")}
-                    className="mt-2 font-extrabold underline"
-                  >
+                  <button onClick={() => setMode("API_KEY")} className="mt-2 font-extrabold underline">
                     Switch to Recommended API Key →
                   </button>
                 </div>
 
-                {!session.connected && (
+                {live.connected ? (
+                  <div className="rounded-2xl border-2 border-[#5CB2C7] bg-[#99DBE5]/25 p-5 text-center">
+                    <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-600" />
+                    <h3 className="mt-2 text-base font-black">WhatsApp Connected!</h3>
+                    <p className="font-mono text-sm font-bold text-[#0B5374]">+{live.phone}</p>
+                    <p className="mt-1 text-[11px] text-[#0B5374]/65">
+                      Stored persistently on disk. Stays logged in across restarts until you disconnect.
+                    </p>
+                    <button onClick={disconnectQr} className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-bold text-white">
+                      <LogOut className="h-4 w-4" /> Disconnect WhatsApp
+                    </button>
+                  </div>
+                ) : (
                   <div className="rounded-2xl border border-[#99DBE5] bg-[#E3EBF0]/40 p-5 text-center">
-                    {qrUrl && (
-                      <img src={qrUrl} alt="WhatsApp Pairing QR" className="mx-auto h-48 w-48 rounded-2xl bg-white p-2 shadow" />
+                    {live.status === "QR_READY" && live.qrDataUrl ? (
+                      <>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={live.qrDataUrl} alt="Live WhatsApp Pairing QR" className="mx-auto h-56 w-56 rounded-2xl bg-white p-2 shadow-lg" />
+                        <p className="mt-3 text-xs font-extrabold">Scan with WhatsApp → Linked Devices → Link a Device</p>
+                        <p className="mt-1 text-[11px] text-[#0B5374]/65">Waiting for phone scan... auto-connects the moment you scan!</p>
+                      </>
+                    ) : live.status === "INITIALIZING" ? (
+                      <div className="py-10">
+                        <Loader2 className="mx-auto h-10 w-10 animate-spin text-[#5CB2C7]" />
+                        <p className="mt-3 text-xs font-bold">Connecting to WhatsApp servers &amp; generating live QR...</p>
+                      </div>
+                    ) : (
+                      <div className="py-6">
+                        <QrCode className="mx-auto h-14 w-14 text-[#5CB2C7]" />
+                        <p className="mt-2 text-xs font-bold">Ready to pair your real WhatsApp number</p>
+                        {live.lastError && <p className="mt-1 text-[11px] text-red-600">{live.lastError}</p>}
+                      </div>
                     )}
-                    <p className="mt-3 text-xs font-bold">Open WhatsApp → Linked Devices → Link a Device</p>
-                    <p className="mt-1 text-[11px] text-[#0B5374]/65">Once paired, your session stays logged in permanently until you disconnect.</p>
+
                     <button
-                      onClick={connectViaQr}
-                      className="mt-4 w-full rounded-xl bg-[#0B5374] py-3 text-sm font-extrabold text-white shadow hover:bg-[#0B5374]/90"
+                      onClick={startQrPairing}
+                      className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#0B5374] py-3 text-sm font-extrabold text-white"
                     >
-                      Confirm QR Scanned &amp; Keep Logged In
+                      <RefreshCw className="h-4 w-4" />
+                      {live.status === "QR_READY" ? "Refresh Live QR Code" : "Generate Real WhatsApp QR"}
                     </button>
                   </div>
                 )}
               </div>
             )}
 
-            {/* API KEY MODE (RECOMMENDED) */}
             {mode === "API_KEY" && (
               <form onSubmit={connectViaApi} className="mt-4 space-y-3">
-                <div className="flex items-start gap-2 rounded-2xl bg-[#99DBE5]/35 p-3.5 text-xs font-semibold text-[#0B5374]">
-                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0B5374]" />
-                  <span><strong>Recommended:</strong> Official Meta WhatsApp Cloud API keeps your number safe from bans and unlocks verified templates.</span>
+                <div className="flex items-start gap-2 rounded-2xl bg-[#99DBE5]/35 p-3.5 text-xs font-semibold">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span><strong>Recommended:</strong> Official Meta WhatsApp Cloud API keeps your number safe from bans.</span>
                 </div>
-
-                <input
-                  required
-                  placeholder="Phone Number ID (from Meta Developer Console)"
-                  value={apiPhoneId}
-                  onChange={(e) => setApiPhoneId(e.target.value)}
-                  className="w-full rounded-xl border border-[#99DBE5] bg-[#E3EBF0]/40 px-3.5 py-2.5 text-sm outline-none focus:border-[#0B5374]"
-                />
-                <input
-                  placeholder="WhatsApp Business Account ID (WABA ID)"
-                  value={apiWabaId}
-                  onChange={(e) => setApiWabaId(e.target.value)}
-                  className="w-full rounded-xl border border-[#99DBE5] bg-[#E3EBF0]/40 px-3.5 py-2.5 text-sm outline-none focus:border-[#0B5374]"
-                />
+                <input required placeholder="Phone Number ID" value={apiPhoneId} onChange={(e) => setApiPhoneId(e.target.value)} className="w-full rounded-xl border border-[#99DBE5] bg-[#E3EBF0]/40 px-3.5 py-2.5 text-sm" />
+                <input placeholder="WABA ID" value={apiWabaId} onChange={(e) => setApiWabaId(e.target.value)} className="w-full rounded-xl border border-[#99DBE5] bg-[#E3EBF0]/40 px-3.5 py-2.5 text-sm" />
                 <div className="relative">
-                  <input
-                    required
-                    type={showToken ? "text" : "password"}
-                    placeholder="Permanent Access Token (EAAG...)"
-                    value={apiAccessToken}
-                    onChange={(e) => setApiAccessToken(e.target.value)}
-                    className="w-full rounded-xl border border-[#99DBE5] bg-[#E3EBF0]/40 px-3.5 py-2.5 pr-10 text-sm outline-none focus:border-[#0B5374]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowToken((v) => !v)}
-                    className="absolute right-3 top-2.5 text-[#5CB2C7]"
-                  >
+                  <input required type={showToken ? "text" : "password"} placeholder="Permanent Access Token (EAAG...)" value={apiAccessToken} onChange={(e) => setApiAccessToken(e.target.value)} className="w-full rounded-xl border border-[#99DBE5] bg-[#E3EBF0]/40 px-3.5 py-2.5 pr-10 text-sm" />
+                  <button type="button" onClick={() => setShowToken((v) => !v)} className="absolute right-3 top-2.5 text-[#5CB2C7]">
                     {showToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
-                <input
-                  placeholder="Webhook Verify Token"
-                  value={webhookToken}
-                  onChange={(e) => setWebhookToken(e.target.value)}
-                  className="w-full rounded-xl border border-[#99DBE5] bg-[#E3EBF0]/40 px-3.5 py-2.5 font-mono text-xs outline-none"
-                />
-                <button
-                  type="submit"
-                  className="w-full rounded-xl bg-[#EAB308] py-3 text-sm font-black text-[#0B5374] shadow"
-                >
+                <input placeholder="Webhook Verify Token" value={webhookToken} onChange={(e) => setWebhookToken(e.target.value)} className="w-full rounded-xl border border-[#99DBE5] bg-[#E3EBF0]/40 px-3.5 py-2.5 font-mono text-xs" />
+                <button type="submit" className="w-full rounded-xl bg-[#EAB308] py-3 text-sm font-black text-[#0B5374]">
                   Save &amp; Connect Official API
                 </button>
               </form>
             )}
           </div>
 
-          {/* Delivery Log */}
           <div className="rounded-3xl bg-white p-5 shadow-sm">
-            <h3 className="text-sm font-black">Recent Outgoing Log</h3>
+            <h3 className="text-sm font-black">Outgoing Log</h3>
             {logs.length === 0 ? (
-              <p className="mt-2 text-xs text-[#0B5374]/60">Click &quot;Test Send&quot; on any template to preview outgoing WhatsApp alerts.</p>
+              <p className="mt-2 text-xs text-[#0B5374]/60">No messages sent yet.</p>
             ) : (
               <div className="mt-3 max-h-56 space-y-2 overflow-y-auto">
                 {logs.map((l) => (
                   <div key={l.id} className="rounded-xl bg-[#E3EBF0]/55 p-3 text-xs">
                     <div className="flex justify-between font-mono text-[10px] font-bold text-[#5CB2C7]">
-                      <span>{l.channel}</span>
+                      <span>{l.channel} • {l.to}</span>
                       <span>{l.time}</span>
                     </div>
                     <p className="mt-1">{l.text}</p>
@@ -392,13 +377,20 @@ export function WhatsAppDashboard({
           </div>
         </div>
 
-        {/* RIGHT: Business-Customized Auto-Replies & Reminders */}
         <div className="space-y-4 lg:col-span-7">
           <div className="rounded-3xl bg-white p-6 shadow-sm">
-            <h2 className="text-lg font-black">Customized Auto-Replies &amp; Reminders ({appName})</h2>
-            <p className="mt-1 text-xs text-[#0B5374]/65">
-              Edit any message template for <strong>{shopName}</strong>. Changes save automatically.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-black">Auto-Replies &amp; Reminders ({appName})</h2>
+                <p className="text-xs text-[#0B5374]/65">Customized for <strong>{shopName}</strong>.</p>
+              </div>
+              <input
+                placeholder="Test phone (e.g. 9198470...)"
+                value={testPhone}
+                onChange={(e) => setTestPhone(e.target.value)}
+                className="rounded-xl border border-[#99DBE5] bg-[#E3EBF0]/40 px-3 py-2 font-mono text-xs outline-none"
+              />
+            </div>
 
             <div className="mt-4 space-y-3">
               {templates.map((tpl) => (
@@ -409,29 +401,16 @@ export function WhatsAppDashboard({
                       <span className="rounded-full bg-[#99DBE5]/50 px-2.5 py-0.5 text-[10px] font-bold">{tpl.trigger}</span>
                     </div>
                     <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => testSend(tpl)}
-                        className="inline-flex items-center gap-1 rounded-xl bg-[#0B5374] px-3 py-1.5 text-xs font-bold text-white"
-                      >
+                      <button onClick={() => testSend(tpl)} className="inline-flex items-center gap-1 rounded-xl bg-[#0B5374] px-3 py-1.5 text-xs font-bold text-white">
                         <Send className="h-3 w-3" /> Test Send
                       </button>
                       <button
-                        onClick={() =>
-                          persistTemplates(
-                            templates.map((x) => (x.id === tpl.id ? { ...x, enabled: !x.enabled } : x))
-                          )
-                        }
-                        className={`rounded-full px-3 py-1.5 text-[11px] font-extrabold ${
-                          tpl.enabled ? "bg-[#EAB308] text-[#0B5374]" : "bg-[#E3EBF0] text-[#0B5374]/60"
-                        }`}
+                        onClick={() => persistTemplates(templates.map((x) => (x.id === tpl.id ? { ...x, enabled: !x.enabled } : x)))}
+                        className={`rounded-full px-3 py-1.5 text-[11px] font-extrabold ${tpl.enabled ? "bg-[#EAB308] text-[#0B5374]" : "bg-[#E3EBF0] text-[#0B5374]/60"}`}
                       >
                         {tpl.enabled ? "ON" : "OFF"}
                       </button>
-                      <button
-                        onClick={() => persistTemplates(templates.filter((x) => x.id !== tpl.id))}
-                        className="rounded-xl p-1.5 text-red-500 hover:bg-red-50"
-                        aria-label="Delete rule"
-                      >
+                      <button onClick={() => persistTemplates(templates.filter((x) => x.id !== tpl.id))} className="rounded-xl p-1.5 text-red-500">
                         <Trash2 className="h-4 w-4" />
                       </button>
                     </div>
@@ -439,12 +418,8 @@ export function WhatsAppDashboard({
                   <textarea
                     rows={2}
                     value={tpl.message}
-                    onChange={(e) =>
-                      persistTemplates(
-                        templates.map((x) => (x.id === tpl.id ? { ...x, message: e.target.value } : x))
-                      )
-                    }
-                    className="mt-3 w-full rounded-xl border border-[#99DBE5] bg-white p-2.5 text-xs outline-none focus:border-[#0B5374]"
+                    onChange={(e) => persistTemplates(templates.map((x) => (x.id === tpl.id ? { ...x, message: e.target.value } : x)))}
+                    className="mt-3 w-full rounded-xl border border-[#99DBE5] bg-white p-2.5 text-xs outline-none"
                   />
                 </div>
               ))}
@@ -453,16 +428,14 @@ export function WhatsAppDashboard({
 
           <form onSubmit={addTemplate} className="rounded-3xl bg-white p-6 shadow-sm">
             <h3 className="flex items-center gap-2 text-sm font-black">
-              <Plus className="h-4 w-4 text-[#EAB308]" /> Add Custom Auto-Reply / Reminder Rule
+              <Plus className="h-4 w-4 text-[#EAB308]" /> Add Custom Rule
             </h3>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              <input required placeholder="Rule Title (e.g. Festival Offer)" value={newTitle} onChange={(e) => setNewTitle(e.target.value)} className="rounded-xl border border-[#99DBE5] bg-[#E3EBF0]/40 px-3 py-2 text-xs" />
-              <input placeholder="Trigger (e.g. Keyword: PRICE)" value={newTrigger} onChange={(e) => setNewTrigger(e.target.value)} className="rounded-xl border border-[#99DBE5] bg-[#E3EBF0]/40 px-3 py-2 text-xs" />
+              <input required placeholder="Rule Title" value={newTitle} onChange={(e) => setNewTitle(e.target.value)} className="rounded-xl border border-[#99DBE5] bg-[#E3EBF0]/40 px-3 py-2 text-xs" />
+              <input placeholder="Trigger" value={newTrigger} onChange={(e) => setNewTrigger(e.target.value)} className="rounded-xl border border-[#99DBE5] bg-[#E3EBF0]/40 px-3 py-2 text-xs" />
             </div>
-            <textarea required rows={2} placeholder="Message text... use {customerName}, {shopName}, {orderCode}" value={newMsg} onChange={(e) => setNewMsg(e.target.value)} className="mt-3 w-full rounded-xl border border-[#99DBE5] bg-[#E3EBF0]/40 p-3 text-xs" />
-            <button type="submit" className="mt-3 rounded-xl bg-[#EAB308] px-5 py-2.5 text-xs font-black text-[#0B5374]">
-              Save New Rule
-            </button>
+            <textarea required rows={2} placeholder="Message text..." value={newMsg} onChange={(e) => setNewMsg(e.target.value)} className="mt-3 w-full rounded-xl border border-[#99DBE5] bg-[#E3EBF0]/40 p-3 text-xs" />
+            <button type="submit" className="mt-3 rounded-xl bg-[#EAB308] px-5 py-2.5 text-xs font-black text-[#0B5374]">Save Rule</button>
           </form>
         </div>
       </main>
