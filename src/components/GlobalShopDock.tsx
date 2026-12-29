@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { MessageCircle, Settings } from "lucide-react";
+import { LogIn, MessageCircle, Settings } from "lucide-react";
 
 export function GlobalShopDock() {
   const pathname = usePathname();
@@ -29,27 +29,34 @@ export function GlobalShopDock() {
     return () => window.removeEventListener("eazi-shop-settings-updated", sync);
   }, []);
 
-  if (pathname === "/whatsapp" || pathname === "/settings") return null;
+  if (pathname === "/whatsapp" || pathname === "/settings" || pathname === "/login") return null;
 
   return (
     <div className="fixed right-3 top-16 z-40 flex items-center gap-1.5 rounded-full bg-[#0B5374]/95 p-1.5 text-white shadow-xl ring-1 ring-[#99DBE5]/50 backdrop-blur-md">
       {shopName && (
-        <span className="hidden items-center gap-1.5 pl-2 pr-1 text-[11px] font-bold text-[#99DBE5] sm:inline-flex">
+        <span className="hidden items-center gap-1.5 pl-2 pr-1 text-[11px] font-bold text-[#99DBE5] md:inline-flex">
           {logo && <img src={logo} alt="" className="h-4 w-4 rounded-full object-cover" />}
           {shopName}
         </span>
       )}
       <Link
+        href="/login"
+        className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1.5 text-[11px] font-extrabold text-[#0B5374] hover:brightness-95"
+      >
+        <LogIn className="h-3.5 w-3.5" />
+        Login
+      </Link>
+      <Link
         href="/whatsapp"
-        className="inline-flex items-center gap-1 rounded-full bg-[#5CB2C7] px-3 py-1.5 text-[11px] font-extrabold text-[#0B5374] hover:brightness-105"
+        className="inline-flex items-center gap-1 rounded-full bg-[#5CB2C7] px-2.5 py-1.5 text-[11px] font-extrabold text-[#0B5374] hover:brightness-105"
       >
         <span className={`h-2 w-2 rounded-full ${waConnected ? "bg-emerald-400 ring-2 ring-white" : "bg-[#0B5374]/50"}`} />
         <MessageCircle className="h-3.5 w-3.5" />
-        WhatsApp
+        WA
       </Link>
       <Link
         href="/settings"
-        className="inline-flex items-center gap-1 rounded-full bg-[#EAB308] px-3 py-1.5 text-[11px] font-extrabold text-[#0B5374] hover:brightness-105"
+        className="inline-flex items-center gap-1 rounded-full bg-[#EAB308] px-2.5 py-1.5 text-[11px] font-extrabold text-[#0B5374] hover:brightness-105"
       >
         <Settings className="h-3.5 w-3.5" />
         Settings
